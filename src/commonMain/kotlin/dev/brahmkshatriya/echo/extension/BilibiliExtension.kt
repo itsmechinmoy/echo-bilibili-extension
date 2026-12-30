@@ -261,16 +261,18 @@ val bilibili = extension {
             val headers = mapOf(
                 "User-Agent" to BilibiliApi.USER_AGENT,
                 "Referer" to BilibiliApi.REFERER,
+                "Origin" to "https://www.bilibili.com",
             )
 
             if (requested == "video") {
-                val videoUrl = dash?.arr("video")?.firstOrNull()?.asObj()?.let {
-                    it.strOrNull("baseUrl") ?: it.strOrNull("base_url")
-                }
+                val videoObj = dash?.arr("video")?.firstOrNull()?.asObj()
+                val videoUrl = videoObj?.let { it.strOrNull("baseUrl") ?: it.strOrNull("base_url") }
                 if (!videoUrl.isNullOrEmpty()) {
+                    val mime = videoObj.strOrNull("mimeType") ?: videoObj.strOrNull("mime_type") ?: "video/mp4"
                     return@stream videoUrl.toStreamMedia(
                         headers = headers,
                         format = StreamMedia.Http.Format.Progressive,
+                        mimeType = mime,
                         isVideo = true,
                     )
                 }
@@ -286,9 +288,11 @@ val bilibili = extension {
                 ?: audios.maxByOrNull { it.long("bandwidth") }
             val audioUrl = selected?.let { it.strOrNull("baseUrl") ?: it.strOrNull("base_url") }
             if (!audioUrl.isNullOrEmpty()) {
+                val mime = selected.strOrNull("mimeType") ?: selected.strOrNull("mime_type") ?: "audio/mp4"
                 return@stream audioUrl.toStreamMedia(
                     headers = headers,
                     format = StreamMedia.Http.Format.Progressive,
+                    mimeType = mime,
                 )
             }
 
