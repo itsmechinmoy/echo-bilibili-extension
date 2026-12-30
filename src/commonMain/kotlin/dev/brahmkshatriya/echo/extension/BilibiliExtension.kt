@@ -418,24 +418,40 @@ val bilibili = extension {
                 ?: 0L
             if (cid == 0L) return@load lyrics
 
-            val subUrl = runCatching {
+            val subtitleCandidates = runCatching {
                 api.getSubtitles(bvid, cid)
                     .obj("data")?.obj("subtitle")?.arr("subtitles")
-                    ?.firstOrNull()?.asObj()?.strOrNull("subtitle_url")
-            }.getOrNull() ?: return@load lyrics
+                    .orEmpty()
+                    .mapNotNull { it.asObj() }
+                    .filter { !it.strOrNull("subtitle_url").isNullOrBlank() }
+                    .sortedWith(
+                        compareByDescending<JsonObject> {
+                            val lan = it.str("lan").lowercase()
+                            when {
+                                lan.startsWith("zh-cn") || lan.startsWith("zh-hans") -> 4
+                                lan.startsWith("en") -> 3
+                                lan.startsWith("ai-") -> 1
+                                else -> 2
+                            }
+                        }
+                    )
+            }.getOrDefault(emptyList())
 
-            val normalized = normalizeCover(subUrl) ?: return@load lyrics
-            val bodyArray = runCatching { api.getJson(normalized).arr("body") }.getOrNull()
-                ?: return@load lyrics
-
-            val lines = bodyArray.mapNotNull { elem ->
-                val item = elem.asObj() ?: return@mapNotNull null
-                val text = item.strOrNull("content") ?: return@mapNotNull null
-                val fromMs = (item.double("from") * 1000).toLong()
-                val toMs = (item.double("to", item.double("from") + 2.0) * 1000).toLong()
-                Lyrics.LineLyric(fromMs, maxOf(toMs, fromMs + 500), text)
+            for (candidate in subtitleCandidates) {
+                val normalized = normalizeCover(candidate.strOrNull("subtitle_url")) ?: continue
+                val bodyArray = runCatching { api.getJson(normalized).arr("body") }.getOrNull() ?: continue
+                val lines = bodyArray.mapNotNull { elem ->
+                    val item = elem.asObj() ?: return@mapNotNull null
+                    val text = item.strOrNull("content") ?: return@mapNotNull null
+                    val fromMs = (item.double("from") * 1000).toLong()
+                    val toMs = (item.double("to", item.double("from") + 2.0) * 1000).toLong()
+                    Lyrics.LineLyric(fromMs, maxOf(toMs, fromMs + 500), text)
+                }
+                if (lines.isNotEmpty()) {
+                    return@load lyrics.copy(content = Lyrics.Line(lines))
+                }
             }
-            if (lines.isEmpty()) lyrics else lyrics.copy(content = Lyrics.Line(lines))
+            lyrics
         }
     }
 

@@ -30,10 +30,11 @@ class BilibiliExtensionTest {
                     http("*")
                     credentials()
                 }
-                http {
+                http { request ->
+                    val reqUrl = request.url.toString()
                     when {
-                        "finger/spi" in url -> jsonResponse("""{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
-                        "web-interface/nav" in url -> jsonResponse(
+                        "finger/spi" in reqUrl -> jsonResponse("""{"code":0,"data":{"b_3":"b3","b_4":"b4"}}""")
+                        "web-interface/nav" in reqUrl -> jsonResponse(
                             """{"code":0,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}"""
                         )
                         else -> jsonResponse(
