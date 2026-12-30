@@ -305,7 +305,7 @@ val bilibili = extension {
                     Streamable(
                         id = "$bvid:$defaultCid:video",
                         kind = Streamable.Kind.Video,
-                        quality = 700,
+                        quality = 100, // Keep below all audio streams so audio is always auto-selected.
                         label = "Music Video",
                         bitrate = videoKbps,
                     )
