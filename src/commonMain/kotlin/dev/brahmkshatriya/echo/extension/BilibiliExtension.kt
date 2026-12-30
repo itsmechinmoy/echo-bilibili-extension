@@ -62,7 +62,7 @@ val bilibili = extension {
     val api = BilibiliApi(http, json)
 
     suspend fun rawMedia(url: String, mimeType: String, isVideo: Boolean = false): StreamMedia.Raw {
-        val headers = mapOf(
+        val reqHeaders = mapOf(
             "User-Agent" to BilibiliApi.USER_AGENT,
             "Referer" to BilibiliApi.REFERER,
             "Origin" to "https://www.bilibili.com",
@@ -70,7 +70,7 @@ val bilibili = extension {
         // Probe total size with a 1-byte Range GET (Akamai rejects HEAD with 403).
         val totalLength = runCatching {
             val probe = httpClient.get(url) {
-                headers.forEach { (k, v) -> header(k, v) }
+                reqHeaders.forEach { (k, v) -> header(k, v) }
                 header(HttpHeaders.Range, "bytes=0-0")
             }
             val cr = probe.headers[HttpHeaders.ContentRange]
@@ -79,7 +79,7 @@ val bilibili = extension {
         }.getOrNull()
 
         return StreamMedia.Raw(
-            stream = HttpRangeByteStream(httpClient, url, headers, totalLength),
+            stream = HttpRangeByteStream(httpClient, url, reqHeaders, totalLength),
             mimeType = mimeType,
             isVideo = isVideo,
         )
@@ -539,7 +539,7 @@ val bilibili = extension {
 private class HttpRangeByteStream(
     private val http: HttpClient,
     private val url: String,
-    private val headers: Map<String, String>,
+    private val requestHeaders: Map<String, String>,
     override val contentLength: Long?,
 ) : SeekableByteStream {
     override val seekable: Boolean = true
@@ -547,7 +547,7 @@ private class HttpRangeByteStream(
     override suspend fun open(offset: Long, length: Long?): ByteChunkReader {
         val end = length?.let { offset + it - 1 }
         val response = http.get(url) {
-            headers.forEach { (k, v) -> header(k, v) }
+            requestHeaders.forEach { (k, v) -> header(k, v) }
             if (offset > 0 || end != null) {
                 header(HttpHeaders.Range, if (end != null) "bytes=$offset-$end" else "bytes=$offset-")
             }
