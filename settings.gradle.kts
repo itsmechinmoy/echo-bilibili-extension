@@ -1,21 +1,17 @@
 pluginManagement {
     repositories {
-        google()
-        mavenCentral()
         gradlePluginPortal()
-    }
-}
-
-@Suppress("UnstableApiUsage")
-dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories {
-        google()
         mavenCentral()
-        maven("https://jitpack.io")
+        google()
     }
 }
 
-rootProject.name = "Bilibili Extension"
-include(":app")
-include(":ext")
+dependencyResolutionManagement {
+    @Suppress("UnstableApiUsage")
+    repositories {
+        mavenCentral()
+        google()
+    }
+}
+
+rootProject.name = "echo-bilibili-extension"

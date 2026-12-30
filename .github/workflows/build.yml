@@ -1,10 +1,12 @@
-name: nightly
+name: Build and Release
 
 on:
+  pull_request:
   push:
     branches:
       - main
-      - master
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -13,58 +15,61 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      NAME: Bilibili Extension
-      TAG: bilibili
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
       - name: Setup JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: 21
-          cache: 'gradle'
 
-      - name: Cook Env
-        run: |
-          echo -e "## ${{ env.NAME }}\n${{ github.event.head_commit.message || github.sha }}" > commit.txt
-          version=$( echo ${{ github.sha }} | cut -c1-7 )
-          echo "VERSION=v$version" >> $GITHUB_ENV
-          echo "APP_PATH=app/build/${{ env.TAG }}-$version.eapk" >> $GITHUB_ENV
-          echo "${{ secrets.KEYSTORE_B64 }}" | base64 -di > $GITHUB_WORKSPACE/signing-key.jks
-          chmod +x ./gradlew
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
-      - name: Build with Gradle
-        run: |
-          ./gradlew assembleRelease \
-          -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/signing-key.jks \
-          -Pandroid.injected.signing.store.password=${{ secrets.PASSWORD }} \
-          -Pandroid.injected.signing.key.alias=itsmechinmoy-echo \
-          -Pandroid.injected.signing.key.password=${{ secrets.PASSWORD }}
-          
-          cp app/build/outputs/apk/release/app-release.apk ${{ env.APP_PATH }}
+      - name: Run checks, tests, and package .ewasm
+        run: ./gradlew --no-daemon wasmWasiWasmtimeTest echoCheck echoPackage
 
-      - name: Upload APK
+      - name: Upload .ewasm package artifact
         uses: actions/upload-artifact@v4
         with:
-          path: ${{ env.APP_PATH }}
+          name: echo-extension-package
+          path: build/echo/*.ewasm
+          if-no-files-found: error
 
-      - name: Create Release
+      - name: Prepare release metadata
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="$GITHUB_REF_NAME"
+            title="Release $tag"
+            make_latest="true"
+            is_prerelease="false"
+          else
+            short_sha="${GITHUB_SHA::7}"
+            tag="nightly-$short_sha"
+            title="Nightly $short_sha"
+            make_latest="false"
+            is_prerelease="true"
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_TITLE=$title" >> "$GITHUB_ENV"
+          echo "MAKE_LATEST=$make_latest" >> "$GITHUB_ENV"
+          echo "IS_PRERELEASE=$is_prerelease" >> "$GITHUB_ENV"
+          printf '## %s\n\n%s\n' "$title" "$GITHUB_EVENT_HEAD_COMMIT_MESSAGE" > release-notes.txt
+        env:
+          GITHUB_EVENT_HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v2
         with:
-          make_latest: true
-          tag_name: ${{ env.VERSION }}
-          body_path: commit.txt
-          name: ${{ env.VERSION }}
-          files: ${{ env.APP_PATH }}
-
-      - name: Delete Old Releases
-        uses: sgpublic/delete-release-action@master
-        with:
-          release-drop: true
-          release-keep-count: 3
-          release-drop-tag: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TITLE }}
+          body_path: release-notes.txt
+          make_latest: ${{ env.MAKE_LATEST }}
+          prerelease: ${{ env.IS_PRERELEASE }}
+          files: build/echo/*.ewasm
