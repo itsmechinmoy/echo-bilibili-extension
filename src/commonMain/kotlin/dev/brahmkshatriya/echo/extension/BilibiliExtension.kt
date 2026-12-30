@@ -50,10 +50,11 @@ val bilibili = extension {
         isLenient = true
     }
 
+    val creds = credentials
     val api = BilibiliApi(http, json)
 
     onStart {
-        api.setUserCookie(credentials.get("bili_cookie"))
+        api.setUserCookie(creds.get("bili_cookie"))
     }
 
     fun cleanTitle(raw: String): String = raw
@@ -386,9 +387,15 @@ val bilibili = extension {
 
     radio {
         from { item, _ ->
-            Radio(id = item.id, title = "${item.title} Radio", cover = item.cover)
+            val cover = when (item) {
+                is Track -> item.cover
+                is Album -> item.cover
+                is Artist -> item.cover
+                is Playlist -> item.cover
+                else -> null
+            }
+            Radio(id = item.id, title = "${item.title} Radio", cover = cover)
         }
-        load { it }
         tracks { radio, _ ->
             extractTracks(api.getRelatedVideos(radio.id.substringBefore(":"))).toFeedPage()
         }
@@ -465,7 +472,7 @@ val bilibili = extension {
             if (account == null) {
                 api.setUserCookie(null)
             } else {
-                api.setUserCookie(credentials.get("bili_cookie"))
+                api.setUserCookie(creds.get("bili_cookie"))
             }
         }
         formLogin("cookie_login", "Login via SESSDATA Cookie") {
