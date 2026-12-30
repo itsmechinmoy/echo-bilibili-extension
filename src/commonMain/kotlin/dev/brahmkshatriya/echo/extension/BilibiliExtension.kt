@@ -241,19 +241,73 @@ val bilibili = extension {
                 ?: pages?.firstOrNull()?.asObj()?.long("cid")
                 ?: data.long("cid")
 
-            val streamables = mutableListOf(
-                Streamable(id = "$bvid:$defaultCid:30251", quality = 1000, label = "Hi-Res Lossless"),
-                Streamable(id = "$bvid:$defaultCid:30280", quality = 800, label = "High Quality (192k/320k)"),
-                Streamable(id = "$bvid:$defaultCid:30232", quality = 500, label = "Standard (132k)"),
-                Streamable(id = "$bvid:$defaultCid:30216", quality = 300, label = "Data Saver (64k)"),
-            )
+            val playDash = runCatching { api.getPlayUrl(bvid, defaultCid).obj("data")?.obj("dash") }.getOrNull()
+            val streamables = mutableListOf<Streamable>()
+
+            if (playDash != null) {
+                playDash.obj("flac")?.obj("audio")?.let { flac ->
+                    val kbps = (flac.long("bandwidth") / 1000L).toInt().takeIf { it > 0 } ?: 1411
+                    streamables.add(
+                        Streamable(
+                            id = "$bvid:$defaultCid:${flac.int("id", 30251)}",
+                            quality = 1000,
+                            label = "Hi-Res Lossless (FLAC)",
+                            bitrate = kbps,
+                        )
+                    )
+                }
+                playDash.obj("dolby")?.arr("audio")?.firstOrNull()?.asObj()?.let { dolby ->
+                    val kbps = (dolby.long("bandwidth") / 1000L).toInt().takeIf { it > 0 } ?: 256
+                    streamables.add(
+                        Streamable(
+                            id = "$bvid:$defaultCid:${dolby.int("id", 30250)}",
+                            quality = 900,
+                            label = "Dolby Atmos",
+                            bitrate = kbps,
+                        )
+                    )
+                }
+                playDash.arr("audio").orEmpty().mapNotNull { it.asObj() }.forEach { audio ->
+                    val id = audio.int("id")
+                    val kbps = (audio.long("bandwidth") / 1000L).toInt().takeIf { it > 0 }
+                    val (qualityScore, label) = when (id) {
+                        30280 -> 800 to "High Quality"
+                        30232 -> 500 to "Standard"
+                        30216 -> 300 to "Data Saver"
+                        else -> (kbps ?: 128) to "Audio ${kbps ?: ""}kbps".trim()
+                    }
+                    streamables.add(
+                        Streamable(
+                            id = "$bvid:$defaultCid:$id",
+                            quality = qualityScore,
+                            label = label,
+                            bitrate = kbps ?: when (id) {
+                                30280 -> 192
+                                30232 -> 132
+                                30216 -> 64
+                                else -> 128
+                            },
+                        )
+                    )
+                }
+            }
+
+            if (streamables.isEmpty()) {
+                streamables.add(Streamable(id = "$bvid:$defaultCid:30280", quality = 800, label = "High Quality", bitrate = 192))
+                streamables.add(Streamable(id = "$bvid:$defaultCid:30232", quality = 500, label = "Standard", bitrate = 132))
+                streamables.add(Streamable(id = "$bvid:$defaultCid:30216", quality = 300, label = "Data Saver", bitrate = 64))
+            }
+
             if (showVideoVariant.value) {
+                val videoKbps = (playDash?.arr("video")?.firstOrNull()?.asObj()?.long("bandwidth") ?: 0L)
+                    .let { (it / 1000L).toInt().takeIf { k -> k > 0 } }
                 streamables.add(
                     Streamable(
                         id = "$bvid:$defaultCid:video",
                         kind = Streamable.Kind.Video,
                         quality = 700,
                         label = "Music Video",
+                        bitrate = videoKbps,
                     )
                 )
             }
@@ -274,7 +328,7 @@ val bilibili = extension {
                 artists = listOf(artist),
                 durationMs = data.long("duration") * 1000L,
                 album = album,
-                streamables = streamables,
+                streamables = streamables.distinctBy { it.id },
                 actions = setOf(ItemAction.Share),
             )
         }
