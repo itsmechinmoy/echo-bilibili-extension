@@ -545,25 +545,71 @@ private class HttpRangeByteStream(
     override val seekable: Boolean = true
 
     override suspend fun open(offset: Long, length: Long?): ByteChunkReader {
-        val end = length?.let { offset + it - 1 }
-        val response = http.get(url) {
-            requestHeaders.forEach { (k, v) -> header(k, v) }
-            if (offset > 0 || end != null) {
-                header(HttpHeaders.Range, if (end != null) "bytes=$offset-$end" else "bytes=$offset-")
-            }
+        val endLimit = when {
+            length != null && contentLength != null -> minOf(offset + length, contentLength)
+            length != null -> offset + length
+            else -> contentLength
         }
-        check(response.status.value in 200..299) { "HTTP ${response.status.value} for stream" }
-        val channel = response.bodyAsChannel()
         return object : ByteChunkReader {
+            private var pos = offset.coerceAtLeast(0L)
+            private var chunk: ByteArray = ByteArray(0)
+            private var chunkPos = 0
+            private var eof = false
+
             override suspend fun read(maxBytes: Int): ByteArray? {
-                val buffer = ByteArray(maxBytes.coerceIn(1, 64 * 1024))
-                val read = channel.readAvailable(buffer, 0, buffer.size)
-                if (read <= 0) return null
-                return if (read == buffer.size) buffer else buffer.copyOf(read)
+                if (eof) return null
+                if (chunkPos >= chunk.size) {
+                    if (endLimit != null && pos >= endLimit) return null
+                    val requestEnd = if (endLimit != null) {
+                        minOf(pos + CHUNK_FETCH_BYTES, endLimit) - 1L
+                    } else {
+                        pos + CHUNK_FETCH_BYTES - 1L
+                    }
+                    if (requestEnd < pos) return null
+
+                    val response = http.get(url) {
+                        requestHeaders.forEach { (k, v) -> header(k, v) }
+                        header(HttpHeaders.Range, "bytes=$pos-$requestEnd")
+                    }
+                    if (response.status.value == 416) {
+                        eof = true
+                        return null
+                    }
+                    check(response.status.value in 200..299) { "HTTP ${response.status.value} for stream" }
+                    val channel = response.bodyAsChannel()
+                    val expected = (requestEnd - pos + 1).toInt()
+                    val buffer = ByteArray(expected)
+                    var filled = 0
+                    while (filled < expected) {
+                        val n = channel.readAvailable(buffer, filled, expected - filled)
+                        if (n <= 0) break
+                        filled += n
+                    }
+                    if (filled == 0) {
+                        eof = true
+                        return null
+                    }
+                    chunk = if (filled == buffer.size) buffer else buffer.copyOf(filled)
+                    chunkPos = 0
+                    pos += filled
+                    if (response.status.value == 200 || filled < expected) {
+                        eof = true
+                    }
+                }
+                val take = minOf(maxBytes.coerceIn(1, 64 * 1024), chunk.size - chunkPos)
+                return chunk.copyOfRange(chunkPos, chunkPos + take).also { chunkPos += take }
             }
 
-            override suspend fun close() {}
+            override suspend fun close() {
+                eof = true
+                chunk = ByteArray(0)
+            }
         }
+    }
+
+    private companion object {
+        // Bounded range fetch avoids buffering an entire 1h+ file before playback starts.
+        const val CHUNK_FETCH_BYTES = 512L * 1024L
     }
 }
 
