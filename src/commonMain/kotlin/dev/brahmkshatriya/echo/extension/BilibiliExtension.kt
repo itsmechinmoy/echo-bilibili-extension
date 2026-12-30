@@ -16,18 +16,25 @@ import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.AuthResult
+import dev.brahmkshatriya.echo.models.ByteChunkReader
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.ItemAction
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.Radio
+import dev.brahmkshatriya.echo.models.SeekableByteStream
 import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
-import dev.brahmkshatriya.echo.models.toStreamMedia
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
@@ -51,7 +58,32 @@ val bilibili = extension {
     }
 
     val creds = credentials
+    val httpClient = http
     val api = BilibiliApi(http, json)
+
+    suspend fun rawMedia(url: String, mimeType: String, isVideo: Boolean = false): StreamMedia.Raw {
+        val headers = mapOf(
+            "User-Agent" to BilibiliApi.USER_AGENT,
+            "Referer" to BilibiliApi.REFERER,
+            "Origin" to "https://www.bilibili.com",
+        )
+        // Probe total size with a 1-byte Range GET (Akamai rejects HEAD with 403).
+        val totalLength = runCatching {
+            val probe = httpClient.get(url) {
+                headers.forEach { (k, v) -> header(k, v) }
+                header(HttpHeaders.Range, "bytes=0-0")
+            }
+            val cr = probe.headers[HttpHeaders.ContentRange]
+            cr?.substringAfterLast('/')?.toLongOrNull()
+                ?: probe.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        }.getOrNull()
+
+        return StreamMedia.Raw(
+            stream = HttpRangeByteStream(httpClient, url, headers, totalLength),
+            mimeType = mimeType,
+            isVideo = isVideo,
+        )
+    }
 
     onStart {
         api.setUserCookie(creds.get("bili_cookie"))
@@ -258,23 +290,12 @@ val bilibili = extension {
             val playData = api.getPlayUrl(bvid, cid).obj("data")
                 ?: error("Failed to load stream URLs for $bvid")
             val dash = playData.obj("dash")
-            val headers = mapOf(
-                "User-Agent" to BilibiliApi.USER_AGENT,
-                "Referer" to BilibiliApi.REFERER,
-                "Origin" to "https://www.bilibili.com",
-            )
-
             if (requested == "video") {
                 val videoObj = dash?.arr("video")?.firstOrNull()?.asObj()
                 val videoUrl = videoObj?.let { it.strOrNull("baseUrl") ?: it.strOrNull("base_url") }
                 if (!videoUrl.isNullOrEmpty()) {
                     val mime = videoObj.strOrNull("mimeType") ?: videoObj.strOrNull("mime_type") ?: "video/mp4"
-                    return@stream videoUrl.toStreamMedia(
-                        headers = headers,
-                        format = StreamMedia.Http.Format.Progressive,
-                        mimeType = mime,
-                        isVideo = true,
-                    )
+                    return@stream rawMedia(videoUrl, mime, isVideo = true)
                 }
             }
 
@@ -289,19 +310,12 @@ val bilibili = extension {
             val audioUrl = selected?.let { it.strOrNull("baseUrl") ?: it.strOrNull("base_url") }
             if (!audioUrl.isNullOrEmpty()) {
                 val mime = selected.strOrNull("mimeType") ?: selected.strOrNull("mime_type") ?: "audio/mp4"
-                return@stream audioUrl.toStreamMedia(
-                    headers = headers,
-                    format = StreamMedia.Http.Format.Progressive,
-                    mimeType = mime,
-                )
+                return@stream rawMedia(audioUrl, mime, isVideo = false)
             }
 
             val durl = playData.arr("durl")?.firstOrNull()?.asObj()?.strOrNull("url")
             if (!durl.isNullOrEmpty()) {
-                return@stream durl.toStreamMedia(
-                    headers = headers,
-                    format = StreamMedia.Http.Format.Progressive,
-                )
+                return@stream rawMedia(durl, "video/mp4", isVideo = false)
             }
 
             error("No playable audio stream returned by Bilibili")
@@ -518,6 +532,37 @@ val bilibili = extension {
     actions {
         share { item ->
             "https://www.bilibili.com/video/${item.id.substringBefore(":")}"
+        }
+    }
+}
+
+private class HttpRangeByteStream(
+    private val http: HttpClient,
+    private val url: String,
+    private val headers: Map<String, String>,
+    override val contentLength: Long?,
+) : SeekableByteStream {
+    override val seekable: Boolean = true
+
+    override suspend fun open(offset: Long, length: Long?): ByteChunkReader {
+        val end = length?.let { offset + it - 1 }
+        val response = http.get(url) {
+            headers.forEach { (k, v) -> header(k, v) }
+            if (offset > 0 || end != null) {
+                header(HttpHeaders.Range, if (end != null) "bytes=$offset-$end" else "bytes=$offset-")
+            }
+        }
+        check(response.status.value in 200..299) { "HTTP ${response.status.value} for stream" }
+        val channel = response.bodyAsChannel()
+        return object : ByteChunkReader {
+            override suspend fun read(maxBytes: Int): ByteArray? {
+                val buffer = ByteArray(maxBytes.coerceIn(1, 64 * 1024))
+                val read = channel.readAvailable(buffer, 0, buffer.size)
+                if (read <= 0) return null
+                return if (read == buffer.size) buffer else buffer.copyOf(read)
+            }
+
+            override suspend fun close() {}
         }
     }
 }
