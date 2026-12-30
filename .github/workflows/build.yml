@@ -50,10 +50,10 @@ jobs:
             is_prerelease="false"
           else
             short_sha="${GITHUB_SHA::7}"
-            tag="nightly-$short_sha"
-            title="Nightly $short_sha"
-            make_latest="false"
-            is_prerelease="true"
+            tag="v$short_sha"
+            title="Release $tag"
+            make_latest="true"
+            is_prerelease="false"
           fi
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           echo "RELEASE_TITLE=$title" >> "$GITHUB_ENV"
